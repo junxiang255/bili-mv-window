@@ -305,7 +305,7 @@ export default function activate(folium) {
    * MV 背景被选中时，宿主给的容器；没选中时是 null。
    * 背景归宿主的「背景类型」管，所以这里只是「当下有没有挂载」的运行时事实。
    */
-  let bgHost = null;
+  /** 背景容器的引用，仅用于诊断（不参与渲染决策）。 */
 
   /** 背景自己的设置（模糊 / 填充），由 background 的 ctx.getSettings() 同步进来。 */
   const bgSettings = { blur: 0, fit: 'cover' };
@@ -313,8 +313,17 @@ export default function activate(folium) {
   /** 背景挂载诊断，显示在播放器面板里，方便用户把状态贴给我。 */
   const bgDiag = { mounts: 0, unmounts: 0, lastError: '' };
 
-  /** 背景模式下自己那块 <video>。主 video 不搬家 —— 在两个宿主容器之间搬 DOM 会触发重渲染。 */
-  let bgVideo = null;
+  /**
+   * 背景类型「B站 MV」被选中时置真。
+   *
+   * 画面不放宿主的背景容器里：那个容器的挂载/卸载时机不可控（实测挂载后会被立刻卸掉），
+   * 而 player.stage.back 图层是稳定的。所以 background 只负责「标记被选中」，
+   * 真正播 MV 的是下面这块独立 video。
+   */
+  let bgSelected = false;
+
+  /** 背景模式下自己那块 <video>，常驻在 stage.back 图层里。 */
+  let layerVideo = null;
 
   function setBlur(px) {
     bgSettings.blur = clamp(Math.round(Number(px) || 0), 0, 40);
@@ -389,7 +398,7 @@ export default function activate(folium) {
 
   /**
    * 主 video 只负责小窗，永远待在 root 里；背景模式下 root 整体隐藏、主 video 暂停，
-   * 由 bgVideo 接管画面。
+   * 由 layerVideo 接管画面。
    *
    * 为什么不像以前那样在两个容器之间搬同一个 <video>：root 和背景容器都是宿主的
    * React 子树，移动节点会被当成外部变更，触发宿主的重渲染 —— 表现出来就是背景
@@ -405,43 +414,73 @@ export default function activate(folium) {
     if (video.parentElement !== root) root.appendChild(video);
 
     // 背景那块
-    if (bgVideo) {
+    if (layerVideo) {
+      layerVideo.style.display = bgSelected ? 'block' : 'none';
       const bgFit = bgSettings.fit;
       const blurPx = bgSettings.blur;
-      bgVideo.style.objectFit = bgFit === 'contain' ? 'contain' : 'cover';
+      layerVideo.style.objectFit = bgFit === 'contain' ? 'contain' : 'cover';
       if (blurPx > 0) {
-        bgVideo.style.filter = `blur(${blurPx}px)`;
-        bgVideo.style.transform = 'scale(1.04)';
+        layerVideo.style.filter = `blur(${blurPx}px)`;
+        layerVideo.style.transform = 'scale(1.04)';
       } else {
-        bgVideo.style.filter = 'none';
-        bgVideo.style.transform = 'none';
+        layerVideo.style.filter = 'none';
+        layerVideo.style.transform = 'none';
       }
     }
   }
 
-  /** 把主 video 的流和播放状态同步给背景那块。 */
+  /** 背景图层那块 video，懒创建，常驻在 player.stage.back 容器里。 */
+  function ensureLayerVideo() {
+    if (layerVideo) return layerVideo;
+
+    layerVideo = document.createElement('video');
+    layerVideo.autoplay = true;
+    layerVideo.loop = true;
+    layerVideo.muted = true;
+    layerVideo.defaultMuted = true;
+    layerVideo.playsInline = true;
+    layerVideo.preload = 'auto';
+    layerVideo.setAttribute('muted', '');
+    layerVideo.setAttribute('playsinline', '');
+    layerVideo.volume = 0;
+    layerVideo.style.cssText = [
+      'position:absolute',
+      'left:0',
+      'top:0',
+      'width:100%',
+      'height:100%',
+      'object-fit:cover',
+      'background:#050505',
+      'display:none',
+      'pointer-events:none',
+    ].join(';');
+
+    return layerVideo;
+  }
+
+  /** 把主 video 的流和播放状态同步给背景图层那块。 */
   function syncBgVideo() {
-    if (!bgVideo) return;
+    if (!layerVideo) return;
 
     const src = video.src || '';
     if (!src) return;
 
-    if (bgVideo.src !== src) {
-      bgVideo.src = src;
+    if (layerVideo.src !== src) {
+      layerVideo.src = src;
       try {
-        bgVideo.currentTime = video.currentTime || 0;
+        layerVideo.currentTime = video.currentTime || 0;
       } catch {
         /* 还没准备好 */
       }
-      const p = bgVideo.play();
+      const p = layerVideo.play();
       if (p && typeof p.catch === 'function') p.catch(() => {});
       return;
     }
 
     if (video.paused) {
-      if (!bgVideo.paused) bgVideo.pause();
-    } else if (bgVideo.paused) {
-      const p = bgVideo.play();
+      if (!layerVideo.paused) layerVideo.pause();
+    } else if (layerVideo.paused) {
+      const p = layerVideo.play();
       if (p && typeof p.catch === 'function') p.catch(() => {});
     }
   }
@@ -908,7 +947,7 @@ export default function activate(folium) {
 
     const shouldShow =
       Boolean(value.enabled) &&
-      !bgHost &&
+      !bgSelected &&
       !state.manualHidden &&
       Boolean(state.song) &&
       (state.loading ||
@@ -2465,10 +2504,10 @@ export default function activate(folium) {
 
       function refresh() {
         // 带上挂载/卸载次数，用户截图就能告诉我 mount 有没有被调用、是不是挂了又被卸
-        bgState.textContent = bgHost
+        bgState.textContent = bgSelected
           ? `背景中 · 挂载 ${bgDiag.mounts}`
           : `小窗 · 挂载 ${bgDiag.mounts} / 卸载 ${bgDiag.unmounts}`;
-        bgState.style.color = bgHost ? '#8fc4ff' : 'var(--folium-secondary, #8f99ad)';
+        bgState.style.color = bgSelected ? '#8fc4ff' : 'var(--folium-secondary, #8f99ad)';
         if (bgDiag.lastError) {
           bgState.title = bgDiag.lastError;
           bgState.textContent += ' · 有错误';
@@ -2531,6 +2570,25 @@ export default function activate(folium) {
     },
   });
 
+  // 真正承载背景画面的图层，放在 player.stage.back（背景之上、歌词之下）。
+  // 这个容器是稳定的 —— 不像背景容器那样会被反复挂载卸载。
+  safeRegister('stageLayers', {
+    id: 'backdrop',
+    slot: 'player.stage.back',
+    order: 100,
+    interactive: false,
+    mount(container) {
+      container.style.overflow = 'hidden';
+      const el = ensureLayerVideo();
+      if (el.parentElement !== container) container.appendChild(el);
+      syncBgVideo();
+      placeVideo();
+      return () => {
+        if (el.parentElement === container) container.removeChild(el);
+      };
+    },
+  });
+
   // MV 作为一种「背景类型」交给宿主管：出现在 播放页 → 控制 → 背景类型，
   // 视觉配置导入导出、命令面板切换、预览都能带上它。
   safeRegister('backgrounds', {
@@ -2575,38 +2633,23 @@ export default function activate(folium) {
         };
       }
 
-      bgHost = container;
+      // 背景容器不参与渲染，只做标记（见 bgSelected）
       bgDiag.mounts += 1;
       container.style.position = container.style.position || 'relative';
       container.style.overflow = 'hidden';
       container.style.background = '#050505';
 
-      // 自己建一块 video，不去动小窗那块
-      if (bgVideo && bgVideo.parentElement !== container) bgVideo.remove();
-      bgVideo = document.createElement('video');
-      bgVideo.autoplay = true;
-      bgVideo.loop = true;
-      bgVideo.muted = true;
-      bgVideo.defaultMuted = true;
-      bgVideo.playsInline = true;
-      bgVideo.preload = 'auto';
-      bgVideo.setAttribute('muted', '');
-      bgVideo.setAttribute('playsinline', '');
-      bgVideo.volume = 0;
-      bgVideo.style.cssText = [
-        'position:absolute',
-        'left:0',
-        'top:0',
-        'width:100%',
-        'height:100%',
-        'object-fit:cover',
-        'background:#050505',
-      ].join(';');
-      container.appendChild(bgVideo);
+      // 背景容器只放一块「底色」，真正播 MV 的是常驻在 player.stage.back 的 layerVideo。
+      // 把 <video> 塞进这个容器会被宿主的重渲染反复清掉（实测挂载后立刻被卸）。
+      const backdrop = document.createElement('div');
+      backdrop.setAttribute('data-bili-mv-backdrop', '1');
+      backdrop.style.cssText = 'position:absolute;inset:0;background:#050505';
+      container.appendChild(backdrop);
 
-      // ctx 上的每个方法都可能是 undefined（老宿主 / 实现差异），
-      // 任何一个抛错都不能让后面的 placeVideo / applyLayout 被跳过 ——
-      // 那会让 bgHost 已经设了、video 却没搬过去，界面停在「选了背景但没反应」。
+      bgSelected = true;
+      ensureLayerVideo();
+      bgDiag.lastError = '';
+
       const syncSettings = () => {
         try {
           const values =
@@ -2621,7 +2664,6 @@ export default function activate(folium) {
       };
 
       syncSettings();
-      // 双保险：无论上面怎么走，背景那块一定要有画面、小窗一定要收起来
       syncBgVideo();
       placeVideo();
       applyLayout();
@@ -2634,15 +2676,14 @@ export default function activate(folium) {
         log.warn('背景 onChange 订阅失败', bgDiag.lastError);
       }
 
-      // 静态渲染时不要主动起播，停住当前帧就行（注意要停背景那块）
-      if (ctx.staticMode) {
+      // 静态渲染时不要主动起播，停住当前帧就行
+      if (ctx.staticMode && layerVideo) {
         try {
-          if (bgVideo) bgVideo.pause();
+          layerVideo.pause();
         } catch {
           /* 还没加载好 */
         }
       }
-
       // 切到这个背景时如果还没有 MV，补搜一次
       try {
         const song = state.song || peekCurrentSong();
@@ -2653,18 +2694,16 @@ export default function activate(folium) {
 
       return () => {
         bgDiag.unmounts += 1;
+        bgSelected = false;
         if (typeof offChange === 'function') offChange();
-        bgHost = null;
-        if (bgVideo) {
+        if (layerVideo) {
           try {
-            bgVideo.pause();
-            bgVideo.removeAttribute('src');
-            bgVideo.load();
+            layerVideo.pause();
+            layerVideo.removeAttribute('src');
+            layerVideo.load();
           } catch {
             /* ignore */
           }
-          bgVideo.remove();
-          bgVideo = null;
         }
         container.replaceChildren();
         applyLayout();
@@ -2902,9 +2941,9 @@ export default function activate(folium) {
     void pollLogin();
   });
 
-  // 背景模式下让 bgVideo 跟着主 video 走（换源、暂停、继续）
+  // 背景模式下让 layerVideo 跟着主 video 走（换源、暂停、继续）
   folium.every(500, () => {
-    if (bgHost) syncBgVideo();
+    if (bgSelected) syncBgVideo();
   });
 
   // 启动时如果已经在放歌，先把 MV 找出来，不用等下一次切歌。
