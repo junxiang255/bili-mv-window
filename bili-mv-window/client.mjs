@@ -31,6 +31,27 @@ export default function activate(folium) {
   const log = folium.log;
 
   /* ---------------------------------------------------------------- *
+   * 安全注册：宿主缺某个注册表时安静跳过，别让整个 activate 炸掉
+   * ---------------------------------------------------------------- */
+
+  function emptyHandle(id) {
+    return { id, unregister() {} };
+  }
+
+  function safeRegister(registryName, def, fallback) {
+    const registry = folium.registries && folium.registries[registryName];
+    if (!registry || typeof registry.register !== 'function') {
+      log.warn('宿主没有 registries.' + registryName + '，跳过 ' + def.id);
+      return fallback || emptyHandle(def.id);
+    }
+    try {
+      return registry.register(def);
+    } catch (err) {
+      log.error('注册 ' + registryName + '/' + def.id + ' 失败', String((err && err.message) || err));
+      return fallback || emptyHandle(def.id);
+    }
+  }
+  /* ---------------------------------------------------------------- *
    * 设置
    * ---------------------------------------------------------------- */
 
@@ -52,7 +73,8 @@ export default function activate(folium) {
       ]
     : [];
 
-  const section = folium.registries.settingsSections.register({
+  const settingsFallback = { settings: { get: () => ({}), onChange: () => () => {} } };
+  const section = safeRegister('settingsSections', {
     id: 'prefs',
     label: label('MV 小窗', 'MV window'),
     description: label(
@@ -245,6 +267,7 @@ export default function activate(folium) {
     ],
   });
 
+  if (!section.settings) section.settings = settingsFallback.settings;
   const settings = () => section.settings.get();
 
   /** 当前缓存位置配置，传给 main 入口解析成绝对路径。 */
@@ -2097,7 +2120,7 @@ export default function activate(folium) {
 
   // 一个什么都不画的歌词模式。歌词开关靠切到它实现 —— 宿主没给模组隐藏歌词的接口，
   // 但「换一个歌词模式」是公开能力，切过来就等于把歌词关了。
-  folium.registries.visualizers.register({
+  safeRegister('visualizers', {
     id: 'lyrics-off',
     label: label('（不显示歌词）', '(no lyrics)'),
     order: 9999,
@@ -2107,7 +2130,7 @@ export default function activate(folium) {
     },
   });
 
-  folium.registries.playerPanelTabs.register({
+  safeRegister('playerPanelTabs', {
     id: 'video',
     label: label('视频', 'Video'),
     icon: 'film',
@@ -2492,7 +2515,7 @@ export default function activate(folium) {
     forceAlign('seeked');
   });
 
-  folium.registries.stageLayers.register({
+  safeRegister('stageLayers', {
     id: 'window',
     slot: SLOT,
     order: ORDER,
@@ -2506,7 +2529,7 @@ export default function activate(folium) {
     },
   });
 
-  folium.registries.stageLayers.register({
+  safeRegister('stageLayers', {
     id: 'backdrop',
     slot: 'player.stage.back',
     order: 100,
@@ -2523,7 +2546,7 @@ export default function activate(folium) {
     },
   });
 
-  folium.registries.stageLayers.register({
+  safeRegister('stageLayers', {
     id: 'login',
     slot: 'app.overlay',
     order: 900,
@@ -2537,7 +2560,7 @@ export default function activate(folium) {
     },
   });
 
-  folium.registries.stageLayers.register({
+  safeRegister('stageLayers', {
     id: 'picker',
     slot: 'app.overlay',
     order: 910,
@@ -2551,11 +2574,26 @@ export default function activate(folium) {
     },
   });
 
-  folium.registries.commands.register({
+  /** 没有歌时说清楚为什么什么都没发生，别让用户以为坏了。 */
+  function requireSong() {
+    const song = state.song || peekCurrentSong();
+    if (song) return song;
+    folium.ui.toast('现在没有正在播放的歌 —— 先在播放页放一首', {
+      type: 'info',
+      durationMs: 2800,
+    });
+    return null;
+  }
+
+  safeRegister('commands', {
     id: 'toggle',
     label: label('BV 小窗：显示 / 隐藏', 'MV window: show / hide'),
     keywords: ['mv', 'bilibili', 'b站', '小窗', 'video'],
     run() {
+      if (!state.song) {
+        folium.ui.toast('还没有 MV：先在播放页放一首歌', { type: 'info', durationMs: 2600 });
+        return '没有正在播放的歌';
+      }
       state.manualHidden = !state.manualHidden;
       applyLayout();
       folium.ui.toast(state.manualHidden ? 'MV 小窗已隐藏' : 'MV 小窗已显示', {
@@ -2564,17 +2602,18 @@ export default function activate(folium) {
     },
   });
 
-  folium.registries.commands.register({
+  safeRegister('commands', {
     id: 'pick-video',
     label: label('BV 小窗：换一个视频', 'MV window: pick another video'),
     keywords: ['mv', 'pick', '候选', '选择', '换', 'bilibili'],
     run() {
+      if (!requireSong()) return '没有正在播放的歌';
       openPicker();
       return picker.items.length ? `候选 ${picker.items.length} 个` : '还没搜到候选';
     },
   });
 
-  folium.registries.commands.register({
+  safeRegister('commands', {
     id: 'reset-position',
     label: label('BV 小窗：重置位置和大小', 'MV window: reset position'),
     keywords: ['mv', 'reset', '位置', '重置', '拖动'],
@@ -2588,7 +2627,7 @@ export default function activate(folium) {
     },
   });
 
-  folium.registries.commands.register({
+  safeRegister('commands', {
     id: 'toggle-lyrics',
     label: label('歌词：显示 / 隐藏', 'Lyrics: show / hide'),
     keywords: ['lyrics', '歌词', '隐藏', 'hide', 'subtitle'],
@@ -2598,7 +2637,7 @@ export default function activate(folium) {
     },
   });
 
-  folium.registries.commands.register({
+  safeRegister('commands', {
     id: 'forget-pick',
     label: label('BV 小窗：忘掉这首歌的手选', 'MV window: forget this pick'),
     keywords: ['mv', 'forget', '重置', '手选', '恢复'],
@@ -2615,7 +2654,7 @@ export default function activate(folium) {
     },
   });
 
-  folium.registries.commands.register({
+  safeRegister('commands', {
     id: 'research',
     label: label('BV 小窗：重新搜索', 'MV window: search again'),
     keywords: ['mv', 'search', '重搜', 'b站'],
@@ -2640,7 +2679,7 @@ export default function activate(folium) {
     },
   });
 
-  folium.registries.commands.register({
+  safeRegister('commands', {
     id: 'next-source',
     label: label('BV 小窗：换一个视频源', 'MV window: next source'),
     keywords: ['mv', 'source', '换源'],
@@ -2652,7 +2691,7 @@ export default function activate(folium) {
     },
   });
 
-  folium.registries.commands.register({
+  safeRegister('commands', {
     id: 'qr-login',
     label: label('B站账号：扫码登录', 'bilibili: sign in by QR'),
     keywords: ['b站', 'bilibili', 'qrcode', '扫码', '登录', 'login', 'cookie'],
@@ -2662,7 +2701,7 @@ export default function activate(folium) {
     },
   });
 
-  folium.registries.commands.register({
+  safeRegister('commands', {
     id: 'bili-status',
     label: label('B站账号：检查登录状态', 'bilibili: check sign-in'),
     keywords: ['b站', 'bilibili', 'login', '登录', 'cookie', 'sessdata'],
@@ -2692,7 +2731,7 @@ export default function activate(folium) {
     },
   });
 
-  folium.registries.commands.register({
+  safeRegister('commands', {
     id: 'refresh-session',
     label: label('B站账号：刷新会话', 'bilibili: refresh session'),
     keywords: ['b站', 'bilibili', 'refresh', '刷新', 'cookie'],
