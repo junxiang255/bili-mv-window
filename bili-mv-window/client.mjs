@@ -415,7 +415,7 @@ export default function activate(folium) {
 
     // 背景那块
     if (layerVideo) {
-      layerVideo.style.display = bgSelected ? 'block' : 'none';
+      layerVideo.style.display = isMvBackgroundSelected() ? 'block' : 'none';
       const bgFit = bgSettings.fit;
       const blurPx = bgSettings.blur;
       layerVideo.style.objectFit = bgFit === 'contain' ? 'contain' : 'cover';
@@ -426,6 +426,25 @@ export default function activate(folium) {
         layerVideo.style.filter = 'none';
         layerVideo.style.transform = 'none';
       }
+    }
+  }
+
+  /**
+   * 当前背景是不是「B站 MV」。
+   *
+   * 不能拿「我的 background 容器还挂着」当依据：宿主会周期性重建那个容器，
+   * 一重建就 mount/unmount 一轮，按那个判断会导致背景「点一下正常、过会变小窗」。
+   * 宿主自己存着当前背景 id，问它最准（读不需要权限）。
+   */
+  function isMvBackgroundSelected() {
+    try {
+      const read =
+        folium.visualizer && typeof folium.visualizer.getBackground === 'function'
+          ? folium.visualizer.getBackground()
+          : '';
+      return String(read) === `mod:${folium.modId}:mv`;
+    } catch {
+      return false;
     }
   }
 
@@ -947,7 +966,7 @@ export default function activate(folium) {
 
     const shouldShow =
       Boolean(value.enabled) &&
-      !bgSelected &&
+      !isMvBackgroundSelected() &&
       !state.manualHidden &&
       Boolean(state.song) &&
       (state.loading ||
@@ -2694,18 +2713,16 @@ export default function activate(folium) {
 
       return () => {
         bgDiag.unmounts += 1;
-        bgSelected = false;
         if (typeof offChange === 'function') offChange();
-        if (layerVideo) {
-          try {
-            layerVideo.pause();
-            layerVideo.removeAttribute('src');
-            layerVideo.load();
-          } catch {
-            /* ignore */
-          }
-        }
+
+        // 绝不动 layerVideo：它挂在 player.stage.back 上，归那个图层管。
+        // 宿主重建背景容器时会走到这里，如果顺手把 video 停了、src 清了，
+        // 背景就会黑掉、表现成「过一会儿自己变小窗」。
         container.replaceChildren();
+
+        // 用宿主保存的背景 id 重新判断，而不是「我的容器还在不在」
+        bgSelected = isMvBackgroundSelected();
+        placeVideo();
         applyLayout();
       };
     },
@@ -2941,9 +2958,17 @@ export default function activate(folium) {
     void pollLogin();
   });
 
-  // 背景模式下让 layerVideo 跟着主 video 走（换源、暂停、继续）
+  // 背景状态下每 500ms 对一次账：
+  //   1) 宿主把背景容器重建/卸掉之后，只要它记录的背景 id 还是「B站 MV」，就得继续显示；
+  //   2) 背景模式下让 layerVideo 跟着主 video 走（换源、暂停、继续）。
   folium.every(500, () => {
-    if (bgSelected) syncBgVideo();
+    const selected = isMvBackgroundSelected();
+    if (selected !== bgSelected) {
+      bgSelected = selected;
+      placeVideo();
+      applyLayout();
+    }
+    if (selected) syncBgVideo();
   });
 
   // 启动时如果已经在放歌，先把 MV 找出来，不用等下一次切歌。
