@@ -311,7 +311,10 @@ export default function activate(folium) {
   const bgSettings = { blur: 0, fit: 'cover' };
 
   /** 背景挂载诊断，显示在播放器面板里，方便用户把状态贴给我。 */
-  const bgDiag = { mounts: 0, lastError: '' };
+  const bgDiag = { mounts: 0, unmounts: 0, lastError: '' };
+
+  /** 背景模式下自己那块 <video>。主 video 不搬家 —— 在两个宿主容器之间搬 DOM 会触发重渲染。 */
+  let bgVideo = null;
 
   function setBlur(px) {
     bgSettings.blur = clamp(Math.round(Number(px) || 0), 0, 40);
@@ -384,29 +387,63 @@ export default function activate(folium) {
     }
   }
 
-  /** 同一个 video 元素在小窗和背景容器之间搬家。 */
+  /**
+   * 主 video 只负责小窗，永远待在 root 里；背景模式下 root 整体隐藏、主 video 暂停，
+   * 由 bgVideo 接管画面。
+   *
+   * 为什么不像以前那样在两个容器之间搬同一个 <video>：root 和背景容器都是宿主的
+   * React 子树，移动节点会被当成外部变更，触发宿主的重渲染 —— 表现出来就是背景
+   * 挂载一次立刻被卸载（面板上的「挂载 N / 卸载 N」）。
+   */
   function placeVideo() {
-    // 背景模式下用背景自己的设置，小窗模式用模组设置
-    const fit = bgHost ? bgSettings.fit : settings().fit;
-    const blurPx = bgHost ? bgSettings.blur : 0;
-
+    // 小窗（主 video）的样式
+    const fit = settings().fit;
     video.style.objectFit = fit === 'contain' ? 'contain' : 'cover';
+    video.style.filter = 'none';
+    video.style.transform = 'none';
 
-    // 模糊会让画面边缘露出底下的黑色，稍微放大一点把边糊到画外
-    if (blurPx > 0) {
-      video.style.filter = `blur(${blurPx}px)`;
-      video.style.transform = 'scale(1.04)';
-    } else {
-      video.style.filter = 'none';
-      video.style.transform = 'none';
+    if (video.parentElement !== root) root.appendChild(video);
+
+    // 背景那块
+    if (bgVideo) {
+      const bgFit = bgSettings.fit;
+      const blurPx = bgSettings.blur;
+      bgVideo.style.objectFit = bgFit === 'contain' ? 'contain' : 'cover';
+      if (blurPx > 0) {
+        bgVideo.style.filter = `blur(${blurPx}px)`;
+        bgVideo.style.transform = 'scale(1.04)';
+      } else {
+        bgVideo.style.filter = 'none';
+        bgVideo.style.transform = 'none';
+      }
     }
+  }
 
-    if (bgHost) {
-      if (video.parentElement !== bgHost) bgHost.appendChild(video);
+  /** 把主 video 的流和播放状态同步给背景那块。 */
+  function syncBgVideo() {
+    if (!bgVideo) return;
+
+    const src = video.src || '';
+    if (!src) return;
+
+    if (bgVideo.src !== src) {
+      bgVideo.src = src;
+      try {
+        bgVideo.currentTime = video.currentTime || 0;
+      } catch {
+        /* 还没准备好 */
+      }
+      const p = bgVideo.play();
+      if (p && typeof p.catch === 'function') p.catch(() => {});
       return;
     }
 
-    if (video.parentElement !== root) root.appendChild(video);
+    if (video.paused) {
+      if (!bgVideo.paused) bgVideo.pause();
+    } else if (bgVideo.paused) {
+      const p = bgVideo.play();
+      if (p && typeof p.catch === 'function') p.catch(() => {});
+    }
   }
 
   const root = document.createElement('div');
@@ -2427,10 +2464,10 @@ export default function activate(folium) {
       pollCacheStats();
 
       function refresh() {
-        // 带上挂载次数，用户截图就能告诉我 mount 到底有没有被调用
+        // 带上挂载/卸载次数，用户截图就能告诉我 mount 有没有被调用、是不是挂了又被卸
         bgState.textContent = bgHost
-          ? '背景中'
-          : `小窗 · 挂载 ${bgDiag.mounts} 次`;
+          ? `背景中 · 挂载 ${bgDiag.mounts}`
+          : `小窗 · 挂载 ${bgDiag.mounts} / 卸载 ${bgDiag.unmounts}`;
         bgState.style.color = bgHost ? '#8fc4ff' : 'var(--folium-secondary, #8f99ad)';
         if (bgDiag.lastError) {
           bgState.title = bgDiag.lastError;
@@ -2544,6 +2581,29 @@ export default function activate(folium) {
       container.style.overflow = 'hidden';
       container.style.background = '#050505';
 
+      // 自己建一块 video，不去动小窗那块
+      if (bgVideo && bgVideo.parentElement !== container) bgVideo.remove();
+      bgVideo = document.createElement('video');
+      bgVideo.autoplay = true;
+      bgVideo.loop = true;
+      bgVideo.muted = true;
+      bgVideo.defaultMuted = true;
+      bgVideo.playsInline = true;
+      bgVideo.preload = 'auto';
+      bgVideo.setAttribute('muted', '');
+      bgVideo.setAttribute('playsinline', '');
+      bgVideo.volume = 0;
+      bgVideo.style.cssText = [
+        'position:absolute',
+        'left:0',
+        'top:0',
+        'width:100%',
+        'height:100%',
+        'object-fit:cover',
+        'background:#050505',
+      ].join(';');
+      container.appendChild(bgVideo);
+
       // ctx 上的每个方法都可能是 undefined（老宿主 / 实现差异），
       // 任何一个抛错都不能让后面的 placeVideo / applyLayout 被跳过 ——
       // 那会让 bgHost 已经设了、video 却没搬过去，界面停在「选了背景但没反应」。
@@ -2561,7 +2621,8 @@ export default function activate(folium) {
       };
 
       syncSettings();
-      // 双保险：无论上面怎么走，video 一定要搬过来，小窗一定要收起来
+      // 双保险：无论上面怎么走，背景那块一定要有画面、小窗一定要收起来
+      syncBgVideo();
       placeVideo();
       applyLayout();
 
@@ -2573,10 +2634,10 @@ export default function activate(folium) {
         log.warn('背景 onChange 订阅失败', bgDiag.lastError);
       }
 
-      // 静态渲染时不要主动起播，停住当前帧就行
+      // 静态渲染时不要主动起播，停住当前帧就行（注意要停背景那块）
       if (ctx.staticMode) {
         try {
-          video.pause();
+          if (bgVideo) bgVideo.pause();
         } catch {
           /* 还没加载好 */
         }
@@ -2591,9 +2652,20 @@ export default function activate(folium) {
       }
 
       return () => {
+        bgDiag.unmounts += 1;
         if (typeof offChange === 'function') offChange();
         bgHost = null;
-        if (video.parentElement === container) root.appendChild(video);
+        if (bgVideo) {
+          try {
+            bgVideo.pause();
+            bgVideo.removeAttribute('src');
+            bgVideo.load();
+          } catch {
+            /* ignore */
+          }
+          bgVideo.remove();
+          bgVideo = null;
+        }
         container.replaceChildren();
         applyLayout();
       };
@@ -2828,6 +2900,11 @@ export default function activate(folium) {
   // 扫码轮询：没开面板时 pollLogin 自己会立刻返回，不产生请求。
   folium.every(2000, () => {
     void pollLogin();
+  });
+
+  // 背景模式下让 bgVideo 跟着主 video 走（换源、暂停、继续）
+  folium.every(500, () => {
+    if (bgHost) syncBgVideo();
   });
 
   // 启动时如果已经在放歌，先把 MV 找出来，不用等下一次切歌。
