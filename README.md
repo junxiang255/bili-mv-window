@@ -39,22 +39,32 @@ Content-Type: video/mp4
 
 ## 安装
 
-两种都行：
+**推荐：下载 zip，直接拖进模组面板。**
 
-**A. 直接放目录**
+[**⬇ 下载最新版 `bili-mv-window.zip`**](https://github.com/junxiang255/bili-mv-window/releases/latest) →
+打开 Folia 的「设置 → 模组」→ 把 zip 拖进去。
+
+> **不要从本页面逐个点开下载文件。** 手动下很容易漏掉 `preview.jpg` 和整个 `vendor/` 目录，
+> 而 `mod.json` 里声明了 `"preview": "preview.jpg"` —— **这个文件不在，清单校验就会失败**，
+> 表现是「点启用没反应、也不弹确认窗口」，很容易被误认为是模组坏了。
+>
+> 如果确实想手动放目录，必须是这 5 个：
 
 ```
 %APPDATA%\Folia\mods\bili-mv-window\
-    mod.json
+    mod.json             758 B
     index.cjs
     client.mjs
+    preview.jpg
+    vendor\
+        qrcode.mjs
 ```
 
 （模组面板右上角「打开模组目录」就是这个 `userData/mods`。）
 
-**B. 拖 zip**
-
-把 `bili-mv-window-1.0.0.zip` 直接拖进模组面板。
+**注意目录层级**：把 `mod.json` 所在的那一层直接放进 `mods\`，不要再套一层。
+用 GitHub 的 "Download ZIP" 解压出来是 `bili-mv-window-main/bili-mv-window/mod.json`，
+嵌套两层的不会被加载。
 
 ---
 
