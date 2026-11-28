@@ -310,6 +310,9 @@ export default function activate(folium) {
   /** 背景自己的设置（模糊 / 填充），由 background 的 ctx.getSettings() 同步进来。 */
   const bgSettings = { blur: 0, fit: 'cover' };
 
+  /** 背景挂载诊断，显示在播放器面板里，方便用户把状态贴给我。 */
+  const bgDiag = { mounts: 0, lastError: '' };
+
   function setBlur(px) {
     bgSettings.blur = clamp(Math.round(Number(px) || 0), 0, 40);
     placeVideo();
@@ -2424,8 +2427,15 @@ export default function activate(folium) {
       pollCacheStats();
 
       function refresh() {
-        bgState.textContent = bgHost ? '背景中' : '小窗';
+        // 带上挂载次数，用户截图就能告诉我 mount 到底有没有被调用
+        bgState.textContent = bgHost
+          ? '背景中'
+          : `小窗 · 挂载 ${bgDiag.mounts} 次`;
         bgState.style.color = bgHost ? '#8fc4ff' : 'var(--folium-secondary, #8f99ad)';
+        if (bgDiag.lastError) {
+          bgState.title = bgDiag.lastError;
+          bgState.textContent += ' · 有错误';
+        }
         lyricToggle.checked = !shell.lyricsOff;
 
         const bvid = currentBvid();
@@ -2529,20 +2539,39 @@ export default function activate(folium) {
       }
 
       bgHost = container;
+      bgDiag.mounts += 1;
       container.style.position = container.style.position || 'relative';
       container.style.overflow = 'hidden';
       container.style.background = '#050505';
 
+      // ctx 上的每个方法都可能是 undefined（老宿主 / 实现差异），
+      // 任何一个抛错都不能让后面的 placeVideo / applyLayout 被跳过 ——
+      // 那会让 bgHost 已经设了、video 却没搬过去，界面停在「选了背景但没反应」。
       const syncSettings = () => {
-        const values = ctx.getSettings() || {};
-        bgSettings.fit = values.fit === 'contain' ? 'contain' : 'cover';
-        bgSettings.blur = clamp(Number(values.blur) || 0, 0, 40);
+        try {
+          const values =
+            (typeof ctx.getSettings === 'function' ? ctx.getSettings() : null) || {};
+          bgSettings.fit = values.fit === 'contain' ? 'contain' : 'cover';
+          bgSettings.blur = clamp(Number(values.blur) || 0, 0, 40);
+        } catch (err) {
+          bgDiag.lastError = 'getSettings: ' + String((err && err.message) || err);
+          log.warn('读取背景设置失败，用默认值', bgDiag.lastError);
+        }
         placeVideo();
       };
 
       syncSettings();
-      const offChange =
-        typeof ctx.onChange === 'function' ? ctx.onChange(syncSettings) : null;
+      // 双保险：无论上面怎么走，video 一定要搬过来，小窗一定要收起来
+      placeVideo();
+      applyLayout();
+
+      let offChange = null;
+      try {
+        if (typeof ctx.onChange === 'function') offChange = ctx.onChange(syncSettings);
+      } catch (err) {
+        bgDiag.lastError = 'onChange: ' + String((err && err.message) || err);
+        log.warn('背景 onChange 订阅失败', bgDiag.lastError);
+      }
 
       // 静态渲染时不要主动起播，停住当前帧就行
       if (ctx.staticMode) {
@@ -2554,10 +2583,12 @@ export default function activate(folium) {
       }
 
       // 切到这个背景时如果还没有 MV，补搜一次
-      const song = state.song || peekCurrentSong();
-      if (song && !state.sources.length) void load(song);
-
-      applyLayout();
+      try {
+        const song = state.song || peekCurrentSong();
+        if (song && !state.sources.length) void load(song);
+      } catch (err) {
+        bgDiag.lastError = 'load: ' + String((err && err.message) || err);
+      }
 
       return () => {
         if (typeof offChange === 'function') offChange();
