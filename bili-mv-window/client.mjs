@@ -2513,9 +2513,12 @@ export default function activate(folium) {
       },
     ],
     mount(container, ctx) {
-      // 导出窗口里 net 服务不可用，搜不到 MV；静态预览也只需要一帧。
-      // 这两种情况都画静态占位，绝不把 MV 烤进导出的视频里。
-      if (folium.env.context === 'export' || ctx.staticMode) {
+      // 只有导出窗口才画占位：那里 net 服务是 *-unavailable-in-export-context，
+      // 搜不到 MV，硬挂会是一片黑，而且会把 MV 烤进导出的视频里。
+      //
+      // 注意不要拿 ctx.staticMode 当「这是设置页预览」用 —— 宿主在正常播放页
+      // 也可能传 true（意思是这一帧不需要动画），照那个分支走会把播放页也挡住。
+      if (folium.env.context === 'export') {
         const backdrop = document.createElement('div');
         backdrop.style.cssText =
           'position:absolute;inset:0;background:linear-gradient(160deg,#0b0d12,#151a26 55%,#0b0d12)';
@@ -2540,6 +2543,15 @@ export default function activate(folium) {
       syncSettings();
       const offChange =
         typeof ctx.onChange === 'function' ? ctx.onChange(syncSettings) : null;
+
+      // 静态渲染时不要主动起播，停住当前帧就行
+      if (ctx.staticMode) {
+        try {
+          video.pause();
+        } catch {
+          /* 还没加载好 */
+        }
+      }
 
       // 切到这个背景时如果还没有 MV，补搜一次
       const song = state.song || peekCurrentSong();
