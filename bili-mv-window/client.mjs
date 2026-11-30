@@ -2438,25 +2438,74 @@ export default function activate(folium) {
 
       makeStepButton('−', -1);
 
-      const offsetValue = document.createElement('button');
-      offsetValue.type = 'button';
-      offsetValue.title = '点一下归零';
+      // 可输入的偏移值：单位是秒，直接改数字比点 ± 快得多
+      const offsetValue = document.createElement('input');
+      offsetValue.type = 'text';
+      offsetValue.inputMode = 'decimal';
+      offsetValue.title = '直接输入秒数，回车生效；留空回车归零';
       offsetValue.style.cssText = [
-        'min-width:62px',
+        'width:66px',
         'height:24px',
-        'padding:0 6px',
+        'padding:0 4px',
         'font-size:12px',
         'font-variant-numeric:tabular-nums',
+        'text-align:center',
         'border-radius:8px',
         'border:1px solid rgba(255,255,255,.12)',
         'background:rgba(255,255,255,.05)',
         'color:inherit',
-        'cursor:pointer',
+        'outline:none',
       ].join(';');
-      offsetValue.addEventListener('click', () => {
-        setOffset(0);
+
+      let offsetEditing = false;
+
+      const commitOffsetInput = () => {
+        const raw = String(offsetValue.value || '').replace(/[^0-9.+-]/g, '').trim();
+
+        // 留空 = 归零
+        if (!raw) {
+          setOffset(0);
+          refresh();
+          return;
+        }
+
+        const sec = Number(raw);
+        if (!Number.isFinite(sec)) {
+          refresh();
+          return;
+        }
+
+        const limit = offsetLimitMs();
+        const ms = Math.round(sec * 1000);
+        if (Math.abs(ms) > limit) {
+          folium.ui.toast(
+            `超出范围，已收到 ${Math.round(limit / 1000)} 秒（设置里可以放宽）`,
+            { type: 'info', durationMs: 2600 },
+          );
+        }
+        setOffset(ms);
         refresh();
+      };
+
+      offsetValue.addEventListener('focus', () => {
+        offsetEditing = true;
       });
+      offsetValue.addEventListener('blur', () => {
+        offsetEditing = false;
+        commitOffsetInput();
+      });
+      offsetValue.addEventListener('keydown', (event) => {
+        if (event.key === 'Enter') {
+          event.preventDefault();
+          commitOffsetInput();
+          offsetValue.blur();
+        } else if (event.key === 'Escape') {
+          offsetEditing = false;
+          refresh();
+          offsetValue.blur();
+        }
+      });
+
       offsetCtrl.appendChild(offsetValue);
 
       makeStepButton('＋', 1);
@@ -2597,8 +2646,10 @@ export default function activate(folium) {
           : '还没有 MV。换歌后会自动搜一个。';
 
         const ms = currentOffsetMs();
-        const abs = Math.abs(ms / 1000).toFixed(1);
-        offsetValue.textContent = `${ms > 0 ? '+' : ms < 0 ? '−' : ''}${abs}s`;
+        // 正在输入时不要覆盖用户打的字
+        if (!offsetEditing) {
+          offsetValue.value = (ms / 1000).toFixed(1);
+        }
         offsetValue.style.color =
           ms === 0 ? 'var(--folium-secondary, #8f99ad)' : '#8fc4ff';
       }
