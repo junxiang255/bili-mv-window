@@ -498,9 +498,24 @@ export default function activate(folium) {
 
     if (video.paused) {
       if (!layerVideo.paused) layerVideo.pause();
-    } else if (layerVideo.paused) {
+      return;
+    }
+
+    if (layerVideo.paused) {
       const p = layerVideo.play();
       if (p && typeof p.catch === 'function') p.catch(() => {});
+    }
+
+    // 位置跟随：背景这块不会自己跟着歌曲走，得由主 video 拉着。
+    // 主 video 那边 alignToSong() 会把 currentTime 拉回歌曲位置，这里做漂移校正。
+    // 阈值不能太小 —— 两块各自解码正常也差几十毫秒，太敏感会 seek 个不停。
+    const drift = Math.abs((layerVideo.currentTime || 0) - (video.currentTime || 0));
+    if (drift > 0.5) {
+      try {
+        layerVideo.currentTime = video.currentTime;
+      } catch {
+        /* 还没可 seek，下一轮再来 */
+      }
     }
   }
 
@@ -1916,6 +1931,8 @@ export default function activate(folium) {
     alignBurstAt = 0;
     unlockAlign();
     alignToSong(reason);
+    // 拖进度条 / 调偏移时，背景那块不等下一轮定时器，立刻跟过来
+    if (isMvBackgroundSelected()) syncBgVideo();
   }
 
   /** 跟随歌曲的播放 / 暂停 / 停止。 */
