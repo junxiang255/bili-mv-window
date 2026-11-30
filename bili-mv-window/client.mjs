@@ -23,7 +23,7 @@ const ORDER = 420;
 const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
 
 /** 音画偏移的硬边界（毫秒）。设置项和每个视频的记录都按它裁。 */
-const OFFSET_LIMIT_MS = 10000;
+const OFFSET_LIMIT_DEFAULT_MS = 10000;
 
 function label(zh, en) {
   return { 'zh-CN': zh, en };
@@ -134,10 +134,27 @@ export default function activate(folium) {
           '正数让视频比歌曲晚一点，负数早一点。MV 有片头时用它微调。',
           'Positive makes the video later than the song, negative earlier. Use it to compensate for an MV intro.',
         ),
-        min: -10000,
-        max: 10000,
+        min: -300000,
+        max: 300000,
         step: 100,
         defaultValue: 0,
+      },
+      {
+        key: 'offsetLimitSec',
+        type: 'select',
+        label: label('偏移范围', 'Offset range'),
+        description: label(
+          '面板上 ＋/－ 能调到的最大幅度。MV 片头特别长时放宽一些。',
+          'How far the +/- buttons in the player panel can go.',
+        ),
+        defaultValue: '10',
+        options: [
+          { value: '5', label: label('±5 秒', '±5s') },
+          { value: '10', label: label('±10 秒', '±10s') },
+          { value: '30', label: label('±30 秒', '±30s') },
+          { value: '60', label: label('±60 秒', '±60s') },
+          { value: '180', label: label('±3 分钟', '±3min') },
+        ],
       },
       {
         key: 'quality',
@@ -689,16 +706,31 @@ export default function activate(folium) {
     return (state.info && state.info.bvid) || '';
   }
 
+  /** 当前允许的偏移幅度：设置里选的「偏移范围」，没选或读不到就 10 秒。 */
+  function offsetLimitMs() {
+    const sec = Number(settings().offsetLimitSec);
+    if (!Number.isFinite(sec) || sec <= 0) return OFFSET_LIMIT_DEFAULT_MS;
+    // 夹一下，别让设置里的离谱值把对齐公式顶飞
+    return Math.min(Math.max(sec, 1), 600) * 1000;
+  }
+
+  /** ＋/－ 每次走多少：固定 100 步走完整个范围，最小 100ms。范围放宽后不用点几百次。 */
+  function offsetStepMs() {
+    const limit = offsetLimitMs();
+    return Math.max(100, Math.round(limit / 100 / 100) * 100);
+  }
+
   function currentOffsetMs() {
+    const limit = offsetLimitMs();
     const bvid = currentBvid();
     const stored = bvid ? offsets.map[bvid] : undefined;
-    if (Number.isFinite(stored)) return clamp(stored, -OFFSET_LIMIT_MS, OFFSET_LIMIT_MS);
+    if (Number.isFinite(stored)) return clamp(stored, -limit, limit);
 
     // 设置里的 offsetMs 只是「没有单独记录时的基准」。
     // 输入框的 min/max 只约束微调按钮，手输 99999 也会原样进来，这里必须再裁一次。
     const base = Number(settings().offsetMs);
     if (!Number.isFinite(base)) return 0;
-    return clamp(Math.round(base / 100) * 100, -OFFSET_LIMIT_MS, OFFSET_LIMIT_MS);
+    return clamp(Math.round(base / 100) * 100, -limit, limit);
   }
 
   function renderOffset() {
@@ -724,7 +756,8 @@ export default function activate(folium) {
   function setOffset(ms) {
     const bvid = currentBvid();
     if (!bvid) return;
-    offsets.map[bvid] = clamp(Math.round(Number(ms) / 100) * 100, -OFFSET_LIMIT_MS, OFFSET_LIMIT_MS);
+    const limit = offsetLimitMs();
+    offsets.map[bvid] = clamp(Math.round(Number(ms) / 100) * 100, -limit, limit);
     renderOffset();
     persistOffsets();
     forceAlign('offset');
@@ -2397,13 +2430,13 @@ export default function activate(folium) {
           'cursor:pointer',
         ].join(';');
         button.addEventListener('click', () => {
-          nudgeOffset(delta);
+          nudgeOffset(delta * offsetStepMs());
           refresh();
         });
         offsetCtrl.appendChild(button);
       }
 
-      makeStepButton('−', -100);
+      makeStepButton('−', -1);
 
       const offsetValue = document.createElement('button');
       offsetValue.type = 'button';
@@ -2426,7 +2459,7 @@ export default function activate(folium) {
       });
       offsetCtrl.appendChild(offsetValue);
 
-      makeStepButton('＋', 100);
+      makeStepButton('＋', 1);
 
       offsetRow.append(offsetText, offsetCtrl);
       container.appendChild(offsetRow);
