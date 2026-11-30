@@ -22,6 +22,9 @@ const ORDER = 420;
 
 const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
 
+/** 音画偏移的硬边界（毫秒）。设置项和每个视频的记录都按它裁。 */
+const OFFSET_LIMIT_MS = 10000;
+
 function label(zh, en) {
   return { 'zh-CN': zh, en };
 }
@@ -131,8 +134,8 @@ export default function activate(folium) {
           '正数让视频比歌曲晚一点，负数早一点。MV 有片头时用它微调。',
           'Positive makes the video later than the song, negative earlier. Use it to compensate for an MV intro.',
         ),
-        min: -5000,
-        max: 5000,
+        min: -10000,
+        max: 10000,
         step: 100,
         defaultValue: 0,
       },
@@ -689,8 +692,13 @@ export default function activate(folium) {
   function currentOffsetMs() {
     const bvid = currentBvid();
     const stored = bvid ? offsets.map[bvid] : undefined;
-    if (Number.isFinite(stored)) return stored;
-    return Number(settings().offsetMs) || 0;
+    if (Number.isFinite(stored)) return clamp(stored, -OFFSET_LIMIT_MS, OFFSET_LIMIT_MS);
+
+    // 设置里的 offsetMs 只是「没有单独记录时的基准」。
+    // 输入框的 min/max 只约束微调按钮，手输 99999 也会原样进来，这里必须再裁一次。
+    const base = Number(settings().offsetMs);
+    if (!Number.isFinite(base)) return 0;
+    return clamp(Math.round(base / 100) * 100, -OFFSET_LIMIT_MS, OFFSET_LIMIT_MS);
   }
 
   function renderOffset() {
@@ -716,7 +724,7 @@ export default function activate(folium) {
   function setOffset(ms) {
     const bvid = currentBvid();
     if (!bvid) return;
-    offsets.map[bvid] = clamp(Math.round(Number(ms) / 100) * 100, -5000, 5000);
+    offsets.map[bvid] = clamp(Math.round(Number(ms) / 100) * 100, -OFFSET_LIMIT_MS, OFFSET_LIMIT_MS);
     renderOffset();
     persistOffsets();
     forceAlign('offset');
