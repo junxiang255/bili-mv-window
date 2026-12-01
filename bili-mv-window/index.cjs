@@ -177,7 +177,8 @@ let aiLastError = '';
 const AI_SYSTEM_PROMPT =
   '你是音乐 MV 匹配助手。用户给出歌名、歌手和一串 B 站视频候选，' +
   '你要判断哪个最可能是这首歌的 MV 或原曲视频。' +
-  '优先：标题里同时有完整歌名和歌手的、时长和歌曲相近的、UP 主是歌手本人或官方账号的。' +
+  '优先：UP 主名字就是歌手的（本人号/官方号，这一条权重最高）、' +
+  '标题里同时有完整歌名和歌手的、时长和歌曲相近的。' +
   '排除：翻唱、伴奏、教学、reaction、合集、切片短视频、直播录屏、' +
   '以及歌名只是标题里一个不起眼片段的。只回 JSON，不要解释。';
 
@@ -528,8 +529,17 @@ function scoreCandidate(item, want) {
     : Boolean(want.artist) &&
       normalize(title, { keepCase: true }).includes(String(want.artist));
 
+  // UP 主名字和歌手**完全一致**是最强信号（本人号 / 官方号），
+  // 只包含的话弱一档 —— 否则「XX音乐电台」「XX官方搬运」这种搬运号会并肩站在官方号旁边。
+  const uploaderExact = ignoreCase
+    ? Boolean(artist) && uploader === artist
+    : Boolean(want.artist) &&
+      String(item.author || '').trim().toLowerCase() ===
+        String(want.artist || '').trim().toLowerCase();
+
   const artistHit = uploaderHit || titleArtistHit;
-  if (uploaderHit) artistScore += 34;
+  if (uploaderExact) artistScore += 72;
+  else if (uploaderHit) artistScore += 40;
   else if (titleArtistHit) artistScore += 18;
 
   if (seconds >= 45 && seconds <= 900) otherScore += 12;
@@ -556,7 +566,7 @@ function scoreCandidate(item, want) {
     nameHit,
     artistHit,
     // 是哪一项命中的：'uploader'（UP 主名）/ 'title'（标题里的歌手名）/ null
-    artistSource: uploaderHit ? 'uploader' : titleArtistHit ? 'title' : null,
+    artistSource: uploaderExact ? 'uploader-exact' : uploaderHit ? 'uploader' : titleArtistHit ? 'title' : null,
   };
 }
 
@@ -1335,6 +1345,48 @@ async function searchCandidates(input) {
   };
 }
 
+/**
+ * 挑给 AI 看的候选：头部几个（本地分高的）+ 几个 UP 主对得上的。
+ *
+ * 后者是必要的 —— 官方号的视频播放量往往不如搬运号，单靠排序会一直被挤到外面，
+ * 而「UP 主就是歌手」恰恰是最强的正确信号。
+ */
+function buildAiPool(ranked, limit) {
+  const picked = [];
+  const seen = new Set();
+  const perUploader = new Map();
+
+  const push = (item, maxPerUploader) => {
+    if (!item || !item.bvid || seen.has(item.bvid)) return false;
+    if (picked.length >= limit) return false;
+    const who = String(item.author || '').trim();
+    const used = perUploader.get(who) || 0;
+    if (maxPerUploader && used >= maxPerUploader) return false;
+    seen.add(item.bvid);
+    perUploader.set(who, used + 1);
+    picked.push(item);
+    return true;
+  };
+
+  // 第一轮：本地分最高的几个，每个 UP 主先只取一个 —— 播放量高但同一来源的
+  // 重复条目对判别没帮助，反而把名额占光。
+  for (const r of ranked.slice(0, Math.max(8, limit - 4))) push(r.item, 1);
+
+  // 第二轮：UP 主/标题对得上歌手的，这类是「像官方」的强候选
+  for (const r of ranked) {
+    if (picked.length >= limit) break;
+    if (r.score && r.score.artistSource) push(r.item, 2);
+  }
+
+  // 第三轮：还不够就放开限制，按分数补满
+  for (const r of ranked) {
+    if (picked.length >= limit) break;
+    push(r.item, 0);
+  }
+
+  return picked;
+}
+
 async function resolveMv(input) {
   setCacheSpec(input && input.cacheDir);
 
@@ -1395,35 +1447,55 @@ async function resolveMv(input) {
     }
     best = { bvid: bvidAsked, title: '', author: '', pic: '', duration: '0:00', play: 0 };
   } else {
-    let items;
-    try {
-      items = await searchVideos(keyword);
-    } catch (err) {
-      return { ok: false, error: String((err && err.message) || err), keyword };
-    }
+    // 三轮搜索，结果合并去重：
+    //   1) 先按歌手名找 —— 官方账号/UP 主自己发的视频只能从这条路进来，
+    //      光搜「歌名 歌手」时它们经常被翻唱和解说挤到后面；
+    //   2) 再按「歌名 歌手」；
+    //   3) 还不够就只搜歌名。
+    const bags = [];
+    let seenBvid = new Set();
+    let firstError = null;
 
-    if (!items.length) {
-      // 歌名 + 歌手一起搜不到时，退一步只搜歌名。
-      if (want.artist) {
-        try {
-          items = await searchVideos(want.title);
-        } catch {
-          items = [];
+    async function collect(term, required) {
+      const q = String(term || '').trim();
+      if (!q) return;
+      try {
+        const got = await searchVideos(q);
+        for (const it of got) {
+          if (!it || !it.bvid || seenBvid.has(it.bvid)) continue;
+          seenBvid.add(it.bvid);
+          bags.push(it);
         }
+      } catch (err) {
+        if (required && !firstError) firstError = String((err && err.message) || err);
       }
-      if (!items.length) return { ok: false, error: 'search-empty', keyword };
     }
 
+    if (want.artist) await collect(want.artist, false);
+    await collect(keyword, true);
+    // 「歌名 歌手 MV」这一轮主要是把官方 / 完整版捞进来，
+    // 光搜歌名时前排常被翻唱和切片占着。
+    if (want.artist && want.title) await collect(`${want.title} ${want.artist} MV`, false);
+
+    if (bags.length < 8 && want.title) await collect(want.title, false);
+
+    if (!bags.length) {
+      return { ok: false, error: firstError || 'search-empty', keyword };
+    }
+
+    const items = bags;
     ranked = rankCandidates(items, want);
 
     if (!ranked.length) return { ok: false, error: 'no-candidate', keyword };
 
-    // 本地打分先给出一个兜底；开了 AI 精排的话，再让小模型在头部候选里挑一次。
+    // 本地打分先给出一个兜底；开了 AI 精排的话，再让小模型在候选里挑一次。
     best = ranked[0].item;
 
     const aiWant = input && input.ai;
     if (aiWant && aiWant.enabled) {
-      const top = ranked.slice(0, 6).map((r) => r.item);
+      // 给 AI 的池子放宽到 12 条 —— 三轮搜索合起来可能有几十个，
+      // 全塞进去既费 token 也没意义；12 条足够覆盖「官方 + 高播放」这两类。
+      const top = buildAiPool(ranked, 12);
       const pick = await askDeepSeek(want, top, aiWant.model);
       if (pick && Number.isInteger(pick.index) && top[pick.index]) {
         best = top[pick.index];
@@ -1537,6 +1609,8 @@ async function resolveMv(input) {
     cover: absoluteCover(best.pic || meta.cover),
     durationSec: meta.durationSec || parseDuration(best.duration),
     score: ranked.length ? Math.round(ranked[0].score.total) : null,
+    // 三轮搜索合并去重后的池子大小，方便判断搜索覆盖够不够
+    pool: ranked.length,
     // AI 精排的结果（没开或没成功时是 null，界面据此决定要不要提示）
     ai: aiPicked,
     aiError: aiPicked ? '' : aiLastError,
