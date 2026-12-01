@@ -1326,14 +1326,11 @@ async function searchCandidates(input) {
     ignoreCase: !input || input.matchIgnoreCase !== false,
   };
 
-  let items;
-  try {
-    items = await searchVideos(query);
-  } catch (err) {
-    return { ok: false, error: String((err && err.message) || err), keyword: query };
-  }
+  const { items, error: collectError } = await collectCandidates(want, query);
 
-  if (!items.length) return { ok: false, error: 'search-empty', keyword: query };
+  if (!items.length) {
+    return { ok: false, error: collectError || 'search-empty', keyword: query };
+  }
 
   const ranked = rankCandidates(items, want);
   if (!ranked.length) return { ok: false, error: 'no-candidate', keyword: query };
@@ -1343,6 +1340,45 @@ async function searchCandidates(input) {
     keyword: query,
     candidates: ranked.slice(0, 5).map(toCandidateDto),
   };
+}
+
+/**
+ * 多轮搜索合并去重，两条路（自动挑 / 面板列候选）共用。
+ *
+ * 顺序有讲究：
+ *   1) 歌手名 —— 官方账号/UP 主自己发的视频更容易从这里冒出来；
+ *   2) 「歌名 歌手」；
+ *   3) 「歌名 歌手 MV」——把官方 MV 和完整版捞进来，光搜歌名时前排常被翻唱占着；
+ *   4) 还不够 8 条就只搜歌名。
+ */
+async function collectCandidates(want, extraKeyword) {
+  const bags = [];
+  const seen = new Set();
+  let firstError = null;
+
+  const collect = async (term, required) => {
+    const q = String(term || '').trim();
+    if (!q) return;
+    try {
+      const got = await searchVideos(q);
+      for (const it of got) {
+        if (!it || !it.bvid || seen.has(it.bvid)) continue;
+        seen.add(it.bvid);
+        bags.push(it);
+      }
+    } catch (err) {
+      if (required && !firstError) firstError = String((err && err.message) || err);
+    }
+  };
+
+  const title = searchableTitle(want.title);
+
+  if (want.artist) await collect(want.artist, false);
+  await collect(extraKeyword || [title, want.artist].filter(Boolean).join(' '), true);
+  if (want.artist && title) await collect(`${title} ${want.artist} MV`, false);
+  if (bags.length < 8 && title) await collect(title, false);
+
+  return { items: bags, error: firstError };
 }
 
 /**
@@ -1403,7 +1439,10 @@ function searchableTitle(raw) {
   t = t.replace(/[（(][^（()）]{1,40}[)）]/g, ' ');
 
   // 去掉常见的版本尾巴
-  t = t.replace(/\s*[-–—]\s*(remaster(ed)?|live|acoustic|inst\.?|off ?vocal|伴奏|纯音乐).*$/i, ' ');
+  t = t.replace(/\s*[-–—]\s*(remaster(ed)?|live|acoustic|inst\.?|off ?vocal|伴奏|纯音乐|中文\s*ver\.?|日文\s*ver\.?|英文\s*ver\.?|ver\.?|version).*$/i, ' ');
+
+  // 括号外的「中文版」「国语版」这类也算版本标记
+  t = t.replace(/\s*(中文|日文|英文|粤语|国语)\s*(版|ver\.?|version)\s*$/i, ' ');
 
   // 波浪号这类装饰符，以及 feat. 之后的部分
   t = t.replace(/[〜～~]/g, ' ');
@@ -1477,45 +1516,8 @@ async function resolveMv(input) {
     }
     best = { bvid: bvidAsked, title: '', author: '', pic: '', duration: '0:00', play: 0 };
   } else {
-    // 三轮搜索，结果合并去重：
-    //   1) 先按歌手名找 —— 官方账号/UP 主自己发的视频只能从这条路进来，
-    //      光搜「歌名 歌手」时它们经常被翻唱和解说挤到后面；
-    //   2) 再按「歌名 歌手」；
-    //   3) 还不够就只搜歌名。
-    const bags = [];
-    let seenBvid = new Set();
-    let firstError = null;
+    const { items, error: collectError } = await collectCandidates(want, keyword);
 
-    async function collect(term, required) {
-      const q = String(term || '').trim();
-      if (!q) return;
-      try {
-        const got = await searchVideos(q);
-        for (const it of got) {
-          if (!it || !it.bvid || seenBvid.has(it.bvid)) continue;
-          seenBvid.add(it.bvid);
-          bags.push(it);
-        }
-      } catch (err) {
-        if (required && !firstError) firstError = String((err && err.message) || err);
-      }
-    }
-
-    if (want.artist) await collect(want.artist, false);
-    await collect(keyword, true);
-    // 「歌名 歌手 MV」这一轮主要是把官方 / 完整版捞进来，
-    // 光搜歌名时前排常被翻唱和切片占着。
-    if (want.artist && want.title) {
-      await collect(`${searchableTitle(want.title)} ${want.artist} MV`, false);
-    }
-
-    if (bags.length < 8 && want.title) await collect(searchableTitle(want.title), false);
-
-    if (!bags.length) {
-      return { ok: false, error: firstError || 'search-empty', keyword };
-    }
-
-    const items = bags;
     ranked = rankCandidates(items, want);
 
     if (!ranked.length) return { ok: false, error: 'no-candidate', keyword };

@@ -2279,6 +2279,25 @@ export default function activate(folium) {
     // 候选只在搜索时更新；手动挑了某个 BV 之后列表要留着，不然换不回去。
     if (Array.isArray(result.candidates) && result.candidates.length) {
       state.lastCandidates = result.candidates;
+    } else if (result.fromCache) {
+      // 本地命中的那条路不搜候选，所以「自己挑一个」会是空的。
+      // 后台补一趟搜索，不影响正在播的视频。
+      void folium.rpc
+        .call('searchCandidates', {
+          query: state.want.title,
+          artist: state.want.artist,
+          cacheDir: cacheSpec(),
+          matchIgnoreCase: settings().matchIgnoreCase !== false,
+        })
+        .then((found) => {
+          if (!found || !found.ok || !Array.isArray(found.candidates)) return;
+          if (!found.candidates.length) return;
+          // 期间又换歌了就别塞旧结果进来
+          if (state.want.title !== title || state.want.artist !== artist) return;
+          state.lastCandidates = found.candidates;
+          if (picker.open) renderPicker();
+        })
+        .catch(() => {});
     }
 
     const quality = result.quality;
