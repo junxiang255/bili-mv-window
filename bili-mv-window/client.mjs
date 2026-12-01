@@ -350,6 +350,7 @@ export default function activate(folium) {
     flashUntil: 0,
     generation: 0,
     lastCandidates: [],
+    aiPick: null,
   };
 
   /** 运行时外壳状态。歌词开关存 storage —— client 改不了宿主的设置值。 */
@@ -1646,7 +1647,12 @@ export default function activate(folium) {
   searchHint.style.cssText = 'font-size:11px;color:#8f99ad;line-height:1.45';
   searchHint.textContent = '当前：—';
 
-  pickerSearch.append(searchLine, searchHint);
+  // AI 精排的说明行：只在这一次确实是 AI 挑的时候出现
+  const aiHint = document.createElement('div');
+  aiHint.setAttribute('data-row', 'picker-ai');
+  aiHint.style.cssText = 'font-size:11px;line-height:1.45;margin-top:2px;color:#8fc4ff;display:none';
+
+  pickerSearch.append(searchLine, searchHint, aiHint);
   pickerCard.insertBefore(pickerSearch, pickerFoot);
 
   let searching = false;
@@ -1734,6 +1740,20 @@ export default function activate(folium) {
   function renderPicker() {
     pickerList.replaceChildren();
     pickerSub.textContent = picker.subtitle || `按匹配度排序 · 共 ${picker.items.length} 个`;
+
+    // AI 挑选提示：带上模型名和这次的 token 用量，让用户知道花了多少
+    const ai = state.aiPick;
+    if (ai && ai.bvid) {
+      const model = ai.model || 'deepseek';
+      const usage = ai.usage;
+      const spent = usage && usage.total
+        ? ` · 本次 ${usage.total} tokens（输入 ${usage.prompt} / 输出 ${usage.completion}）`
+        : '';
+      aiHint.textContent = `本次由 AI 挑选（${model}）${spent}`;
+      aiHint.style.display = 'block';
+    } else {
+      aiHint.style.display = 'none';
+    }
 
     if (!picker.items.length) {
       const empty = document.createElement('div');
@@ -2242,6 +2262,8 @@ export default function activate(folium) {
 
     state.info = result;
     state.sources = Array.isArray(result.sources) ? result.sources : [];
+    // 这一轮是不是 AI 挑的；没开 AI 或调用失败时是 null
+    state.aiPick = result.ai || null;
 
     // 候选只在搜索时更新；手动挑了某个 BV 之后列表要留着，不然换不回去。
     if (Array.isArray(result.candidates) && result.candidates.length) {

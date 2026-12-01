@@ -297,7 +297,22 @@ async function askDeepSeek(want, candidates, model) {
   }
 
   aiLastError = '';
-  return { index: idx - 1, reason: String((parsed && parsed.reason) || '').slice(0, 40) };
+
+  // token 用量原样带回去，界面上要给用户看 —— 这类调用按量计费，得让人心里有数
+  const usage = data && data.usage ? data.usage : null;
+
+  return {
+    index: idx - 1,
+    reason: String((parsed && parsed.reason) || '').slice(0, 40),
+    model: normalizeAiModel(model),
+    usage: usage
+      ? {
+          prompt: Number(usage.prompt_tokens) || 0,
+          completion: Number(usage.completion_tokens) || 0,
+          total: Number(usage.total_tokens) || 0,
+        }
+      : null,
+  };
 }
 
 /* ------------------------------------------------------------------ *
@@ -1412,7 +1427,13 @@ async function resolveMv(input) {
       const pick = await askDeepSeek(want, top, aiWant.model);
       if (pick && Number.isInteger(pick.index) && top[pick.index]) {
         best = top[pick.index];
-        aiPicked = { bvid: best.bvid, reason: pick.reason, index: pick.index };
+        aiPicked = {
+          bvid: best.bvid,
+          reason: pick.reason,
+          index: pick.index,
+          model: pick.model,
+          usage: pick.usage,
+        };
       }
     }
   }
