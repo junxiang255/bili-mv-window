@@ -1757,7 +1757,11 @@ export default function activate(folium) {
 
     if (!picker.items.length) {
       const empty = document.createElement('div');
-      empty.textContent = '这一轮没搜到候选，先用命令里的「重新搜索」换个词试试。';
+      // 换歌时会先把上一首的候选清掉，这中间有一段没有结果的窗口期。
+      // 说清楚是「还在搜」还是「确实没有」，不然容易被当成坏了。
+      empty.textContent = state.loading
+        ? '正在搜索这首歌的 MV…'
+        : '这一轮没搜到候选，先用命令里的「重新搜索」换个词试试。';
       empty.style.cssText = 'padding:18px;text-align:center;font-size:12.5px;color:#8f99ad';
       pickerList.appendChild(empty);
       return;
@@ -2256,6 +2260,8 @@ export default function activate(folium) {
     if (stale()) return;
 
     state.loading = false;
+    // 面板可能早就被打开了（用户换歌后马上点「自己挑一个」），结果回来了就填进去
+    if (picker.open) renderPicker();
 
     if (!result || !result.ok) {
       const reason = (result && result.error) || 'unknown';
