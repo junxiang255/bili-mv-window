@@ -96,7 +96,9 @@ function httpGet(url, headers = {}, timeoutMs = 15000) {
   });
 }
 
-async function getJson(url, headers = {}, timeoutMs) {
+async function getJson(url, headers = {}, timeoutMs = 15000) {
+  // 默认值必须在这里给：httpGet 虽然也有默认参数，但这里显式传 undefined 会把它覆盖掉，
+  // setTimeout(undefined) 等于没设超时，网络一卡就永远等下去。
   const res = await httpGet(url, headers, timeoutMs);
   const text = res.body.toString('utf8');
   if (res.status >= 400) throw new Error(`http-${res.status}: ${text.slice(0, 160)}`);

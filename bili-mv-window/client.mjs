@@ -157,6 +157,40 @@ export default function activate(folium) {
         ],
       },
       {
+        key: 'aiEnabled',
+        type: 'boolean',
+        label: label('用 AI 挑视频', 'Let AI pick the MV'),
+        description: label(
+          '开启后把当前歌名和前 6 个候选的标题/UP 主发给 DeepSeek，让它挑最可能是 MV 的那个。需要先在下面填 API Key。',
+          'Sends the current song name and the top 6 candidate titles/uploaders to DeepSeek.',
+        ),
+        defaultValue: false,
+      },
+      {
+        key: 'aiApiKey',
+        type: 'secret',
+        label: label('DeepSeek API Key', 'DeepSeek API key'),
+        description: label(
+          '存在系统凭证库里，只发给 api.deepseek.com。填了才会用 AI；留空就是纯本地匹配。',
+          'Kept in the system credential store, sent only to api.deepseek.com.',
+        ),
+        placeholder: 'sk-...',
+      },
+      {
+        key: 'aiModel',
+        type: 'select',
+        label: label('AI 模型', 'AI model'),
+        description: label(
+          'chat 快而便宜；reasoner 判断更准但慢几秒。',
+          'chat is fast and cheap; reasoner is slower but judges better.',
+        ),
+        defaultValue: 'deepseek-chat',
+        options: [
+          { value: 'deepseek-chat', label: label('deepseek-chat（快）', 'deepseek-chat (fast)') },
+          { value: 'deepseek-reasoner', label: label('deepseek-reasoner（准）', 'deepseek-reasoner (sharper)') },
+        ],
+      },
+      {
         key: 'quality',
         type: 'select',
         label: label('清晰度上限', 'Quality cap'),
@@ -2180,6 +2214,10 @@ export default function activate(folium) {
         cacheLimitMb: Number(settings().cacheLimitMb) || 2048,
         cacheDir: cacheSpec(),
         ...(options.bvid ? { bvid: options.bvid } : {}),
+        ai: {
+          enabled: Boolean(settings().aiEnabled),
+          model: settings().aiModel || 'deepseek-chat',
+        },
       });
     } catch (err) {
       if (stale()) return;
