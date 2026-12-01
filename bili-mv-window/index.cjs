@@ -181,6 +181,24 @@ const AI_SYSTEM_PROMPT =
   '排除：翻唱、伴奏、教学、reaction、合集、切片短视频、直播录屏、' +
   '以及歌名只是标题里一个不起眼片段的。只回 JSON，不要解释。';
 
+/**
+ * 模型 id 归一化。
+ * 早期版本给的两个选项（deepseek-chat / deepseek-reasoner）已经被官方换掉了，
+ * 用户设置里存着旧值的话，这里映射到现在的对应型号，别让请求 400。
+ */
+const AI_MODEL_ALIASES = {
+  'deepseek-chat': 'deepseek-flash',
+  'deepseek-reasoner': 'deepseek-v4-pro',
+  'deepseek-v4-flash': 'deepseek-flash',
+  'deepseek-reasoner-latest': 'deepseek-v4-pro',
+};
+
+function normalizeAiModel(model) {
+  const raw = String(model || '').trim();
+  if (!raw) return 'deepseek-flash';
+  return AI_MODEL_ALIASES[raw] || raw;
+}
+
 /** 把任何可能回显出来的密钥替换掉，绝不让它进错误文本。 */
 function scrubSecret(text, secret) {
   const raw = String(text == null ? '' : text);
@@ -218,7 +236,7 @@ async function askDeepSeek(want, candidates, model) {
     '返回 {"index": <最匹配候选的序号，从 1 开始>, "reason": "<20 字以内说明>"}';
 
   const payload = {
-    model: model || 'deepseek-chat',
+    model: normalizeAiModel(model),
     messages: [
       { role: 'system', content: AI_SYSTEM_PROMPT },
       { role: 'user', content: userPrompt },
@@ -226,6 +244,9 @@ async function askDeepSeek(want, candidates, model) {
     temperature: 0,
     max_tokens: 120,
     response_format: { type: 'json_object' },
+    // V4 系列默认开思考模式且 effort=high。我们只是「在 6 个候选里挑一个」，
+    // 不需要 chain-of-thought；不关的话每次换歌要多等好几秒。
+    thinking: { type: 'disabled' },
   };
 
   let data;

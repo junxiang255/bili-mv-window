@@ -181,13 +181,13 @@ export default function activate(folium) {
         type: 'select',
         label: label('AI 模型', 'AI model'),
         description: label(
-          'chat 快而便宜；reasoner 判断更准但慢几秒。',
-          'chat is fast and cheap; reasoner is slower but judges better.',
+          'flash 快而便宜；pro 判断更准、单价高一些。两个都关掉了思考模式，不会拖慢换歌。',
+          'flash is fast and cheap; pro judges better at a higher price. Thinking is off for both.',
         ),
-        defaultValue: 'deepseek-chat',
+        defaultValue: 'deepseek-flash',
         options: [
-          { value: 'deepseek-chat', label: label('deepseek-chat（快）', 'deepseek-chat (fast)') },
-          { value: 'deepseek-reasoner', label: label('deepseek-reasoner（准）', 'deepseek-reasoner (sharper)') },
+          { value: 'deepseek-flash', label: label('deepseek-flash（V4.1 Flash，快）', 'deepseek-flash (V4.1, fast)') },
+          { value: 'deepseek-v4-pro', label: label('deepseek-v4-pro（V4 Pro，准）', 'deepseek-v4-pro (V4, sharper)') },
         ],
       },
       {
@@ -2216,7 +2216,7 @@ export default function activate(folium) {
         ...(options.bvid ? { bvid: options.bvid } : {}),
         ai: {
           enabled: Boolean(settings().aiEnabled),
-          model: settings().aiModel || 'deepseek-chat',
+          model: settings().aiModel || 'deepseek-flash',
         },
       });
     } catch (err) {
