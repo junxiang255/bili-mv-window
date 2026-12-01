@@ -1387,6 +1387,36 @@ function buildAiPool(ranked, limit) {
   return picked;
 }
 
+/**
+ * 把歌名洗成适合搜索的样子。
+ *
+ * 音乐库里常见的写法带一堆搜索接口吃不消的东西：
+ *   さくら 〜あなたに出会えてよかった〜(樱花，我想见你) · Hanser
+ * 括号里的中文译名、波浪号、末尾的「feat.」「- Remastered」这些，
+ * 原样丢给 B 站搜索会被当成关键词的一部分，结果全是别的歌。
+ */
+function searchableTitle(raw) {
+  let t = String(raw || '').trim();
+  if (!t) return '';
+
+  // 去掉括号里的补充说明（中英文括号都算），但保留括号外的主标题
+  t = t.replace(/[（(][^（()）]{1,40}[)）]/g, ' ');
+
+  // 去掉常见的版本尾巴
+  t = t.replace(/\s*[-–—]\s*(remaster(ed)?|live|acoustic|inst\.?|off ?vocal|伴奏|纯音乐).*$/i, ' ');
+
+  // 波浪号这类装饰符，以及 feat. 之后的部分
+  t = t.replace(/[〜～~]/g, ' ');
+  t = t.replace(/\s+(feat|ft)\.?\s+.*$/i, ' ');
+
+  // 收尾：合并空格，去掉首尾残留的符号
+  t = t.replace(/\s+/g, ' ').trim();
+  t = t.replace(/^[\s\-–—·.、]+|[\s\-–—·.、]+$/g, '');
+
+  // 洗过头就退回原文（总比空字符串强）
+  return t || String(raw || '').trim();
+}
+
 async function resolveMv(input) {
   setCacheSpec(input && input.cacheDir);
 
@@ -1427,7 +1457,7 @@ async function resolveMv(input) {
   }
 
   const qn = QUALITY_QN[input && input.quality] || QUALITY_QN['1080p'];
-  const keyword = [want.title, want.artist].filter(Boolean).join(' ');
+  const keyword = [searchableTitle(want.title), want.artist].filter(Boolean).join(' ');
 
   let sess = null;
   try {
@@ -1475,9 +1505,11 @@ async function resolveMv(input) {
     await collect(keyword, true);
     // 「歌名 歌手 MV」这一轮主要是把官方 / 完整版捞进来，
     // 光搜歌名时前排常被翻唱和切片占着。
-    if (want.artist && want.title) await collect(`${want.title} ${want.artist} MV`, false);
+    if (want.artist && want.title) {
+      await collect(`${searchableTitle(want.title)} ${want.artist} MV`, false);
+    }
 
-    if (bags.length < 8 && want.title) await collect(want.title, false);
+    if (bags.length < 8 && want.title) await collect(searchableTitle(want.title), false);
 
     if (!bags.length) {
       return { ok: false, error: firstError || 'search-empty', keyword };

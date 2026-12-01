@@ -2223,6 +2223,11 @@ export default function activate(folium) {
     const durationMs = Number(song.durationMs ?? song.duration ?? 0) || 0;
     state.want = { title, artist, durationMs };
 
+    // 换歌就把上一首的候选丢掉。否则新歌还在搜的时候，用户点「自己挑一个」
+    // 看到的是上一首的候选 —— 点下去会把完全不相干的视频盖到这首歌头上。
+    state.lastCandidates = [];
+    state.aiPick = null;
+
     let result;
     try {
       result = await folium.rpc.call('resolveMv', {
