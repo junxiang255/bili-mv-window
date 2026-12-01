@@ -351,6 +351,7 @@ export default function activate(folium) {
     generation: 0,
     lastCandidates: [],
     aiPick: null,
+    searching: false,
   };
 
   /** 运行时外壳状态。歌词开关存 storage —— client 改不了宿主的设置值。 */
@@ -1843,6 +1844,50 @@ export default function activate(folium) {
     if (!pickerRoot.isConnected) folium.ui.navigate('player');
 
     renderPicker();
+
+    // 列表是空的就当场搜一次。
+    // 不能只指望 load() 去补 —— 这首歌要是没换（比如命中本地缓存直接开播），
+    // load() 根本不会再跑，面板就会一直空着。
+    if (!picker.items.length) void backfillCandidates();
+  }
+
+  /** 为当前这首歌补一份候选列表，不取流、不影响正在播的画面。 */
+  async function backfillCandidates() {
+    if (picker.searching) return;
+
+    const song = state.song || peekCurrentSong();
+    const want = state.want && state.want.title ? state.want : null;
+
+    const title = String((want && want.title) || (song && (song.title ?? song.name)) || '').trim();
+    const artist = String((want && want.artist) || (song && song.artist) || '').trim();
+    if (!title) return;
+
+    picker.searching = true;
+    state.loading = true;
+    renderPicker();
+
+    try {
+      const found = await folium.rpc.call('searchCandidates', {
+        query: title,
+        artist,
+        cacheDir: cacheSpec(),
+        matchIgnoreCase: settings().matchIgnoreCase !== false,
+      });
+
+      if (found && found.ok && Array.isArray(found.candidates) && found.candidates.length) {
+        state.lastCandidates = found.candidates;
+        picker.items = found.candidates;
+        picker.subtitle = '';
+      } else {
+        picker.subtitle = `没搜到（${(found && found.error) || 'empty'}）`;
+      }
+    } catch (err) {
+      picker.subtitle = `搜索失败（${String((err && err.message) || err)}）`;
+    } finally {
+      picker.searching = false;
+      state.loading = false;
+      if (picker.open) renderPicker();
+    }
   }
 
   function closePicker() {
@@ -2280,24 +2325,8 @@ export default function activate(folium) {
     if (Array.isArray(result.candidates) && result.candidates.length) {
       state.lastCandidates = result.candidates;
     } else if (result.fromCache) {
-      // 本地命中的那条路不搜候选，所以「自己挑一个」会是空的。
-      // 后台补一趟搜索，不影响正在播的视频。
-      void folium.rpc
-        .call('searchCandidates', {
-          query: state.want.title,
-          artist: state.want.artist,
-          cacheDir: cacheSpec(),
-          matchIgnoreCase: settings().matchIgnoreCase !== false,
-        })
-        .then((found) => {
-          if (!found || !found.ok || !Array.isArray(found.candidates)) return;
-          if (!found.candidates.length) return;
-          // 期间又换歌了就别塞旧结果进来
-          if (state.want.title !== title || state.want.artist !== artist) return;
-          state.lastCandidates = found.candidates;
-          if (picker.open) renderPicker();
-        })
-        .catch(() => {});
+      // 本地命中那条路不搜候选，后台补一份（面板开着的话会自己填进去）
+      void backfillCandidates();
     }
 
     const quality = result.quality;
