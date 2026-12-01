@@ -107,6 +107,176 @@ async function getJson(url, headers = {}, timeoutMs) {
   }
 }
 
+/** POST 一个 JSON 出去，拿回 JSON。只给 AI 精排用，和 B 站的 GET 那套分开。 */
+function httpPostJson(url, headers, payload, timeoutMs = 20000) {
+  return new Promise((resolve, reject) => {
+    let parsed;
+    try {
+      parsed = new URL(url);
+    } catch (err) {
+      reject(err);
+      return;
+    }
+
+    const secure = parsed.protocol === 'https:';
+    const transport = secure ? https : http;
+    const data = Buffer.from(JSON.stringify(payload), 'utf8');
+
+    const req = transport.request(
+      {
+        protocol: parsed.protocol,
+        hostname: parsed.hostname,
+        port: parsed.port || (secure ? 443 : 80),
+        path: `${parsed.pathname}${parsed.search}`,
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Content-Length': data.length,
+          Accept: 'application/json',
+          ...headers,
+        },
+      },
+      (res) => {
+        const chunks = [];
+        res.on('data', (c) => chunks.push(c));
+        res.on('end', () => {
+          const text = Buffer.concat(chunks).toString('utf8');
+          if ((res.statusCode || 0) >= 400) {
+            reject(new Error(`http-${res.statusCode}: ${text.slice(0, 200)}`));
+            return;
+          }
+          try {
+            resolve(JSON.parse(text));
+          } catch {
+            reject(new Error(`bad-json: ${text.slice(0, 200)}`));
+          }
+        });
+        res.on('error', reject);
+      },
+    );
+
+    req.on('error', reject);
+    req.setTimeout(timeoutMs, () => req.destroy(new Error('ai-timeout')));
+    req.write(data);
+    req.end();
+  });
+}
+
+/* ------------------------------------------------------------------ *
+ * AI 精排：把候选列表交给 DeepSeek，让它挑最像 MV 的那个
+ *
+ * 只发歌名、歌手、候选的标题/UP 主/时长。不发 cookie，不发任何用户数据。
+ * 用户没填 key 或调用失败一律返回 null，调用方回退到本地打分。
+ * ------------------------------------------------------------------ */
+
+/** 最近一次 AI 调用失败的原因，回给界面做提示。 */
+let aiLastError = '';
+
+const AI_SYSTEM_PROMPT =
+  '你是音乐 MV 匹配助手。用户给出歌名、歌手和一串 B 站视频候选，' +
+  '你要判断哪个最可能是这首歌的 MV 或原曲视频。' +
+  '优先：标题里同时有完整歌名和歌手的、时长和歌曲相近的、UP 主是歌手本人或官方账号的。' +
+  '排除：翻唱、伴奏、教学、reaction、合集、切片短视频、直播录屏、' +
+  '以及歌名只是标题里一个不起眼片段的。只回 JSON，不要解释。';
+
+/** 把任何可能回显出来的密钥替换掉，绝不让它进错误文本。 */
+function scrubSecret(text, secret) {
+  const raw = String(text == null ? '' : text);
+  if (!secret || secret.length < 6) return raw.slice(0, 200);
+  return raw.split(secret).join('***').slice(0, 200);
+}
+
+/**
+ * @returns {Promise<{index:number, reason:string}|null>} index 是 0 起的候选下标
+ */
+async function askDeepSeek(want, candidates, model) {
+  if (!want || !want.title || !candidates || !candidates.length) return null;
+  if (!secretsApi || !secretsApi.secrets || typeof secretsApi.secrets.get !== 'function') {
+    return null;
+  }
+
+  let key = null;
+  try {
+    key = await secretsApi.secrets.get('aiApiKey');
+  } catch {
+    return null;
+  }
+  if (!key) return null;
+
+  const lines = candidates.map((c, i) => {
+    const title = String(c.title || '').replace(/\s+/g, ' ').slice(0, 70);
+    const author = String(c.author || '').slice(0, 24);
+    return `${i + 1}. ${title} | UP主：${author} | 时长：${c.durationSec || '?'}s | ${c.bvid}`;
+  });
+
+  const userPrompt =
+    `歌曲：${want.title} - ${want.artist || '未知歌手'}\n` +
+    (Number(want.durationSec) > 0 ? `歌曲时长：${Math.round(want.durationSec)} 秒\n` : '') +
+    `\n候选：\n${lines.join('\n')}\n\n` +
+    '返回 {"index": <最匹配候选的序号，从 1 开始>, "reason": "<20 字以内说明>"}';
+
+  const payload = {
+    model: model || 'deepseek-chat',
+    messages: [
+      { role: 'system', content: AI_SYSTEM_PROMPT },
+      { role: 'user', content: userPrompt },
+    ],
+    temperature: 0,
+    max_tokens: 120,
+    response_format: { type: 'json_object' },
+  };
+
+  let data;
+  try {
+    data = await httpPostJson(
+      'https://api.deepseek.com/chat/completions',
+      { Authorization: `Bearer ${key}` },
+      payload,
+      25000,
+    );
+  } catch (err) {
+    // 错误文本可能带上响应体，万一里面回显了 key，就会一路传到界面和日志。
+    // 这里先过一遍脱敏，凡是 key 出现过的地方一律替换掉。
+    aiLastError = scrubSecret(String((err && err.message) || err), key);
+    return null;
+  }
+
+  const content = data && data.choices && data.choices[0] && data.choices[0].message
+    ? data.choices[0].message.content
+    : '';
+  if (!content) {
+    aiLastError = 'empty-content';
+    return null;
+  }
+
+  let parsed;
+  try {
+    parsed = JSON.parse(content);
+  } catch {
+    // 模型偶尔会包一层 ```json
+    const m = /\{[\s\S]*\}/.exec(content);
+    if (!m) {
+      aiLastError = 'unparsable';
+      return null;
+    }
+    try {
+      parsed = JSON.parse(m[0]);
+    } catch {
+      aiLastError = 'unparsable';
+      return null;
+    }
+  }
+
+  const idx = Number(parsed && parsed.index);
+  if (!Number.isInteger(idx) || idx < 1 || idx > candidates.length) {
+    aiLastError = 'bad-index:' + String(parsed && parsed.index);
+    return null;
+  }
+
+  aiLastError = '';
+  return { index: idx - 1, reason: String((parsed && parsed.reason) || '').slice(0, 40) };
+}
+
 /* ------------------------------------------------------------------ *
  * 会话：buvid3 cookie + wbi 密钥
  * ------------------------------------------------------------------ */
@@ -1179,6 +1349,7 @@ async function resolveMv(input) {
   // 用户在候选列表里点了一个具体的 BV：跳过搜索，直接取它的流。
   let best = null;
   let ranked = [];
+  let aiPicked = null;
 
   if (bvidAsked) {
     if (!/^BV[0-9A-Za-z]{8,12}$/.test(bvidAsked)) {
@@ -1208,7 +1379,19 @@ async function resolveMv(input) {
     ranked = rankCandidates(items, want);
 
     if (!ranked.length) return { ok: false, error: 'no-candidate', keyword };
+
+    // 本地打分先给出一个兜底；开了 AI 精排的话，再让小模型在头部候选里挑一次。
     best = ranked[0].item;
+
+    const aiWant = input && input.ai;
+    if (aiWant && aiWant.enabled) {
+      const top = ranked.slice(0, 6).map((r) => r.item);
+      const pick = await askDeepSeek(want, top, aiWant.model);
+      if (pick && Number.isInteger(pick.index) && top[pick.index]) {
+        best = top[pick.index];
+        aiPicked = { bvid: best.bvid, reason: pick.reason, index: pick.index };
+      }
+    }
   }
 
   let meta;
@@ -1310,6 +1493,9 @@ async function resolveMv(input) {
     cover: absoluteCover(best.pic || meta.cover),
     durationSec: meta.durationSec || parseDuration(best.duration),
     score: ranked.length ? Math.round(ranked[0].score.total) : null,
+    // AI 精排的结果（没开或没成功时是 null，界面据此决定要不要提示）
+    ai: aiPicked,
+    aiError: aiPicked ? '' : aiLastError,
     sources,
     quality: urls.video
       ? {
