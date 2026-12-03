@@ -595,7 +595,75 @@ function toCandidateDto(entry) {
   };
 }
 
+/* ------------------------------------------------------------------ *
+ * 搜索节流与缓存
+ *
+ * B 站搜索接口的风控按「短时间内的请求数」算。多轮搜索把单次换歌的请求量
+ * 从 1 次抬到 3~4 次，连续切歌很容易撞上 —— 表现为前面几次正常，后面开始
+ * 一直返回空，冷几分钟才恢复。
+ *
+ * 这里做两件事：
+ *   1. 全局最小间隔，别让多轮搜索挤成一阵；
+ *   2. 同一关键词缓存一小段时间，切回上一首时直接复用。
+ * ------------------------------------------------------------------ */
+
+const SEARCH_MIN_GAP_MS = 700;
+const SEARCH_CACHE_TTL_MS = 5 * 60 * 1000;
+const SEARCH_CACHE_MAX = 40;
+
+let lastSearchAt = 0;
+const searchCache = new Map();
+
+/** 冷场判断：连续空结果太多就先停一会儿，别继续撞墙。 */
+let emptyStreak = 0;
+let cooldownUntil = 0;
+
+function searchCacheKey(keyword) {
+  return String(keyword || '').trim().toLowerCase();
+}
+
+function readSearchCache(keyword) {
+  const hit = searchCache.get(searchCacheKey(keyword));
+  if (!hit) return null;
+  if (Date.now() - hit.at > SEARCH_CACHE_TTL_MS) {
+    searchCache.delete(searchCacheKey(keyword));
+    return null;
+  }
+  return hit.items;
+}
+
+function writeSearchCache(keyword, items) {
+  const key = searchCacheKey(keyword);
+  searchCache.set(key, { at: Date.now(), items });
+  if (searchCache.size > SEARCH_CACHE_MAX) {
+    // 简单淘汰：删最早的一条
+    let oldestKey = null;
+    let oldestAt = Infinity;
+    for (const [k, v] of searchCache) {
+      if (v.at < oldestAt) {
+        oldestAt = v.at;
+        oldestKey = k;
+      }
+    }
+    if (oldestKey) searchCache.delete(oldestKey);
+  }
+}
+
 async function searchVideos(keyword, retried = false) {
+  const cached = readSearchCache(keyword);
+  if (cached) return cached;
+
+  // 正在冷却就先等，别硬打
+  const now = Date.now();
+  if (cooldownUntil > now) {
+    await new Promise((r) => setTimeout(r, Math.min(cooldownUntil - now, 8000)));
+  }
+
+  // 全局最小间隔
+  const gap = lastSearchAt + SEARCH_MIN_GAP_MS - Date.now();
+  if (gap > 0) await new Promise((r) => setTimeout(r, gap));
+  lastSearchAt = Date.now();
+
   const current = await getSession();
   const params = {
     search_type: 'video',
@@ -626,7 +694,7 @@ async function searchVideos(keyword, retried = false) {
   }
 
   const list = json.data && Array.isArray(json.data.result) ? json.data.result : [];
-  return list
+  const items = list
     .filter((entry) => entry && entry.type === 'video' && entry.bvid)
     .map((entry) => ({
       bvid: String(entry.bvid),
@@ -636,6 +704,24 @@ async function searchVideos(keyword, retried = false) {
       duration: entry.duration,
       play: entry.play,
     }));
+
+  if (items.length) {
+    writeSearchCache(keyword, items);
+    emptyStreak = 0;
+  } else {
+    // 有结果条数但过滤后为空，和「接口真的没返回」是两回事，只算前者无意义。
+    // 这里按「接口给了 0 条」判断，连续几次就当被限流了。
+    const rawCount = Number(json.data && json.data.numResults);
+    if (!rawCount) {
+      emptyStreak += 1;
+      if (emptyStreak >= 3) {
+        cooldownUntil = Date.now() + 60 * 1000;
+        emptyStreak = 0;
+      }
+    }
+  }
+
+  return items;
 }
 
 /* ------------------------------------------------------------------ *
@@ -1326,10 +1412,15 @@ async function searchCandidates(input) {
     ignoreCase: !input || input.matchIgnoreCase !== false,
   };
 
-  const { items, error: collectError } = await collectCandidates(want, query);
+  const { items, error: collectError, retryInMs } = await collectCandidates(want, query);
 
   if (!items.length) {
-    return { ok: false, error: collectError || 'search-empty', keyword: query };
+    return {
+      ok: false,
+      error: collectError || 'search-empty',
+      keyword: query,
+      retryInMs: retryInMs || 0,
+    };
   }
 
   const ranked = rankCandidates(items, want);
@@ -1352,6 +1443,15 @@ async function searchCandidates(input) {
  *   4) 还不够 8 条就只搜歌名。
  */
 async function collectCandidates(want, extraKeyword) {
+  // 还在冷却期就别打了，直接告诉调用方等多久
+  if (cooldownUntil > Date.now()) {
+    return {
+      items: [],
+      error: 'rate-limited',
+      retryInMs: cooldownUntil - Date.now(),
+    };
+  }
+
   const bags = [];
   const seen = new Set();
   let firstError = null;

@@ -1879,7 +1879,11 @@ export default function activate(folium) {
         picker.items = found.candidates;
         picker.subtitle = '';
       } else {
-        picker.subtitle = `没搜到（${(found && found.error) || 'empty'}）`;
+        const reason = (found && found.error) || 'empty';
+        picker.subtitle =
+          reason === 'rate-limited'
+            ? `B 站限流了，约 ${Math.ceil(((found && found.retryInMs) || 60000) / 1000)} 秒后自动恢复`
+            : `没搜到（${reason}）`;
       }
     } catch (err) {
       picker.subtitle = `搜索失败（${String((err && err.message) || err)}）`;
